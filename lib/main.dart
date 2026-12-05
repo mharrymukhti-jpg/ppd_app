@@ -246,12 +246,76 @@ class _MainPageState extends State<MainPage> {
   }
 
   Future<void> hapusJadwal(int id) async {
-    await ApiService.deleteEvent(token: widget.token, eventId: id);
+    final role = widget.user['role']?.toString();
 
-    await muatJadwal();
+    final kegiatan = daftarKegiatan.firstWhere(
+      (item) => int.tryParse(item['id'].toString()) == id,
+      orElse: () => <String, dynamic>{},
+    );
+
+    final divisiPengguna = int.tryParse(widget.user['division_id'].toString());
+    final divisiKegiatan = int.tryParse(kegiatan['division_id'].toString());
+
+    final bolehHapus =
+        role == 'admin' ||
+        (role == 'pengurus' &&
+            divisiPengguna != null &&
+            divisiPengguna == divisiKegiatan);
+
+    if (!bolehHapus) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Kamu tidak memiliki akses menghapus kegiatan ini.'),
+        ),
+      );
+      return;
+    }
+
+    try {
+      await ApiService.deleteEvent(token: widget.token, eventId: id);
+
+      await muatJadwal();
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Kegiatan berhasil dihapus.'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal menghapus kegiatan: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
   }
 
   void bukaEditJadwal(Map<String, dynamic> kegiatan) {
+    final role = widget.user['role']?.toString();
+    final divisiPengguna = int.tryParse(widget.user['division_id'].toString());
+    final divisiKegiatan = int.tryParse(kegiatan['division_id'].toString());
+
+    final bolehEdit =
+        role == 'admin' ||
+        (role == 'pengurus' &&
+            divisiPengguna != null &&
+            divisiPengguna == divisiKegiatan);
+
+    if (!bolehEdit) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Kamu tidak memiliki akses mengedit kegiatan ini.'),
+        ),
+      );
+      return;
+    }
+
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -282,10 +346,16 @@ class _MainPageState extends State<MainPage> {
         daftarKegiatan: daftarKegiatan,
         saatKegiatanDitekan: bukaDetail,
         saatKelolaDitekan: bukaKelolaJadwal,
+        saatEditDitekan: bukaEditJadwal,
+        saatHapusDitekan: hapusJadwal,
+        bolehKelola:
+            widget.user['role'] == 'admin' || widget.user['role'] == 'pengurus',
       ),
       PrestasiPage(
         daftarPrestasi: daftarPrestasi,
         saatTambahDitekan: bukaTambahPrestasi,
+        bolehKelola:
+            widget.user['role'] == 'admin' || widget.user['role'] == 'pengurus',
       ),
       ProfilPage(user: widget.user, token: widget.token),
     ];
@@ -341,6 +411,17 @@ class _MainPageState extends State<MainPage> {
   }
 
   void bukaKelolaJadwal() {
+    final role = widget.user['role']?.toString();
+
+    if (role != 'admin' && role != 'pengurus') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Kamu tidak memiliki akses menambahkan kegiatan.'),
+        ),
+      );
+      return;
+    }
+
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -562,6 +643,9 @@ class BerandaPage extends StatelessWidget {
                     saatDitekan: () {
                       saatKegiatanDitekan(kegiatan);
                     },
+                    bolehKelola: false,
+                    saatEdit: () {},
+                    saatHapus: () {},
                   ),
                 ),
           ],
@@ -616,11 +700,17 @@ class KartuDivisi extends StatelessWidget {
 class KartuJadwal extends StatelessWidget {
   final Map<String, dynamic> kegiatan;
   final VoidCallback saatDitekan;
+  final VoidCallback saatEdit;
+  final VoidCallback saatHapus;
+  final bool bolehKelola;
 
   const KartuJadwal({
     super.key,
     required this.kegiatan,
     required this.saatDitekan,
+    required this.saatEdit,
+    required this.saatHapus,
+    required this.bolehKelola,
   });
 
   @override
@@ -697,12 +787,69 @@ class KartuJadwal extends StatelessWidget {
                     color: Color(0xFF655A86),
                   ),
                   const SizedBox(width: 5),
-                  Text(
-                    kegiatan['lokasi'] ?? '-',
-                    style: const TextStyle(fontSize: 10),
+                  Expanded(
+                    child: Text(
+                      kegiatan['lokasi'] ?? '-',
+                      style: const TextStyle(fontSize: 10),
+                    ),
                   ),
                 ],
               ),
+
+              if (bolehKelola) ...[
+                const SizedBox(height: 10),
+                const Divider(height: 1),
+                const SizedBox(height: 7),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton.icon(
+                      onPressed: saatEdit,
+                      icon: const Icon(Icons.edit, size: 15),
+                      label: const Text('Edit'),
+                      style: TextButton.styleFrom(foregroundColor: warnaUtama),
+                    ),
+                    const SizedBox(width: 5),
+                    TextButton.icon(
+                      onPressed: () async {
+                        final konfirmasi = await showDialog<bool>(
+                          context: context,
+                          builder: (context) => AlertDialog(
+                            title: const Text('Hapus Kegiatan'),
+                            content: const Text(
+                              'Apakah kamu yakin ingin menghapus kegiatan ini?',
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () {
+                                  Navigator.pop(context, false);
+                                },
+                                child: const Text('Batal'),
+                              ),
+                              FilledButton(
+                                onPressed: () {
+                                  Navigator.pop(context, true);
+                                },
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: Colors.red,
+                                ),
+                                child: const Text('Hapus'),
+                              ),
+                            ],
+                          ),
+                        );
+
+                        if (konfirmasi == true) {
+                          saatHapus();
+                        }
+                      },
+                      icon: const Icon(Icons.delete_outline, size: 15),
+                      label: const Text('Hapus'),
+                      style: TextButton.styleFrom(foregroundColor: Colors.red),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
@@ -914,12 +1061,18 @@ class JadwalPage extends StatelessWidget {
   final List<Map<String, dynamic>> daftarKegiatan;
   final Function(Map<String, dynamic>) saatKegiatanDitekan;
   final VoidCallback saatKelolaDitekan;
+  final Function(Map<String, dynamic>) saatEditDitekan;
+  final Function(int) saatHapusDitekan;
+  final bool bolehKelola;
 
   const JadwalPage({
     super.key,
     required this.daftarKegiatan,
     required this.saatKegiatanDitekan,
     required this.saatKelolaDitekan,
+    required this.saatEditDitekan,
+    required this.saatHapusDitekan,
+    required this.bolehKelola,
   });
 
   @override
@@ -939,12 +1092,13 @@ class JadwalPage extends StatelessWidget {
                   'Daftar Jadwal',
                   style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                 ),
-                FilledButton.icon(
-                  onPressed: saatKelolaDitekan,
-                  style: FilledButton.styleFrom(backgroundColor: warnaUtama),
-                  icon: const Icon(Icons.add, size: 16),
-                  label: const Text('Kelola', style: TextStyle(fontSize: 11)),
-                ),
+                if (bolehKelola)
+                  FilledButton.icon(
+                    onPressed: saatKelolaDitekan,
+                    style: FilledButton.styleFrom(backgroundColor: warnaUtama),
+                    icon: const Icon(Icons.add, size: 16),
+                    label: const Text('Kelola', style: TextStyle(fontSize: 11)),
+                  ),
               ],
             ),
             const SizedBox(height: 15),
@@ -953,6 +1107,13 @@ class JadwalPage extends StatelessWidget {
                 kegiatan: kegiatan,
                 saatDitekan: () {
                   saatKegiatanDitekan(kegiatan);
+                },
+                bolehKelola: bolehKelola,
+                saatEdit: () {
+                  saatEditDitekan(kegiatan);
+                },
+                saatHapus: () {
+                  saatHapusDitekan(int.parse(kegiatan['id'].toString()));
                 },
               ),
             ),
@@ -1439,11 +1600,13 @@ Widget _pilihanForm({
 class PrestasiPage extends StatelessWidget {
   final List<Map<String, dynamic>> daftarPrestasi;
   final VoidCallback saatTambahDitekan;
+  final bool bolehKelola;
 
   const PrestasiPage({
     super.key,
     required this.daftarPrestasi,
     required this.saatTambahDitekan,
+    required this.bolehKelola,
   });
 
   @override
@@ -1466,23 +1629,23 @@ class PrestasiPage extends StatelessWidget {
               'Daftar prestasi anggota UKM PPD.',
               style: TextStyle(fontSize: 12, color: Colors.grey),
             ),
-
             const SizedBox(height: 16),
 
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed: saatTambahDitekan,
-                style: FilledButton.styleFrom(
-                  backgroundColor: warnaUtama,
-                  padding: const EdgeInsets.symmetric(vertical: 12),
+            if (bolehKelola) ...[
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: saatTambahDitekan,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: warnaUtama,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                  icon: const Icon(Icons.add, size: 17),
+                  label: const Text('Tambah Prestasi'),
                 ),
-                icon: const Icon(Icons.add, size: 17),
-                label: const Text('Tambah Prestasi'),
               ),
-            ),
-
-            const SizedBox(height: 18),
+              const SizedBox(height: 18),
+            ],
 
             ...daftarPrestasi.map(
               (prestasi) => Card(
