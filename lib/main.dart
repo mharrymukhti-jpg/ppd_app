@@ -126,20 +126,143 @@ class MainPage extends StatefulWidget {
 class _MainPageState extends State<MainPage> {
   int halamanAktif = 0;
 
-  late List<Map<String, dynamic>> daftarKegiatan;
+  List<Map<String, dynamic>> daftarKegiatan = [];
   late List<Map<String, dynamic>> daftarPrestasi;
+
+  bool sedangMemuatJadwal = true;
+  String? errorJadwal;
 
   @override
   void initState() {
     super.initState();
-    daftarKegiatan = List.from(dataAwalKegiatan);
+
     daftarPrestasi = List.from(dataAwalPrestasi);
+
+    muatJadwal();
   }
 
-  void tambahKegiatan(Map<String, dynamic> kegiatan) {
+  // Mengambil jadwal dari Laravel API
+  Future<void> muatJadwal() async {
     setState(() {
-      daftarKegiatan.insert(0, kegiatan);
+      sedangMemuatJadwal = true;
+      errorJadwal = null;
     });
+
+    try {
+      final hasil = await ApiService.getEvents(widget.token);
+
+      final List<Map<String, dynamic>> data = hasil.map((item) {
+        final event = Map<String, dynamic>.from(item);
+
+        final tanggalMulai = DateTime.parse(event['start_at'].toString())
+            .toLocal();
+
+        final tanggalSelesai = DateTime.parse(event['end_at'].toString())
+            .toLocal();
+
+        final division = event['division'];
+
+        return {
+          'id': event['id'],
+          'nama': event['title'] ?? '-',
+          'divisi': division is Map ? division['name'] ?? '-' : '-',
+          'tanggal':
+              '${tanggalMulai.day} ${namaBulan(tanggalMulai.month)} ${tanggalMulai.year}',
+          'waktu':
+              '${formatWaktu(tanggalMulai)} - ${formatWaktu(tanggalSelesai)} WIB',
+          'lokasi': event['location'] ?? '-',
+          'deskripsi': event['description'] ?? '-',
+          'anggota': <String>[],
+          'pembaruan': 'Jadwal dari database PPD.',
+          'start_at': event['start_at'],
+          'end_at': event['end_at'],
+          'division_id': event['division_id'],
+        };
+      }).toList();
+
+      if (!mounted) return;
+
+      setState(() {
+        daftarKegiatan = data;
+        sedangMemuatJadwal = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        sedangMemuatJadwal = false;
+        errorJadwal = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  String namaBulan(int bulan) {
+    const daftarBulan = [
+      'Januari',
+      'Februari',
+      'Maret',
+      'April',
+      'Mei',
+      'Juni',
+      'Juli',
+      'Agustus',
+      'September',
+      'Oktober',
+      'November',
+      'Desember',
+    ];
+
+    return daftarBulan[bulan - 1];
+  }
+
+  String formatWaktu(DateTime waktu) {
+    return '${waktu.hour.toString().padLeft(2, '0')}:'
+        '${waktu.minute.toString().padLeft(2, '0')}';
+  }
+
+  Future<void> simpanKeApi(Map<String, dynamic> data, {int? eventId}) async {
+    final hasil = eventId == null
+        ? await ApiService.createEvent(
+            token: widget.token,
+            title: data['nama'],
+            description: data['deskripsi'],
+            location: data['lokasi'],
+            startAt: data['start_at'],
+            endAt: data['end_at'],
+            divisionId: data['division_id'],
+          )
+        : await ApiService.updateEvent(
+            token: widget.token,
+            eventId: eventId,
+            title: data['nama'],
+            description: data['deskripsi'],
+            location: data['lokasi'],
+            startAt: data['start_at'],
+            endAt: data['end_at'],
+            divisionId: data['division_id'],
+          );
+
+    await muatJadwal();
+  }
+
+  Future<void> hapusJadwal(int id) async {
+    await ApiService.deleteEvent(token: widget.token, eventId: id);
+
+    await muatJadwal();
+  }
+
+  void bukaEditJadwal(Map<String, dynamic> kegiatan) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => KelolaJadwalPage(
+          kegiatanAwal: kegiatan,
+          saatSimpan: (data) async {
+            await simpanKeApi(data, eventId: kegiatan['id']);
+          },
+        ),
+      ),
+    );
   }
 
   void tambahPrestasi(Map<String, dynamic> prestasi) {
@@ -222,8 +345,8 @@ class _MainPageState extends State<MainPage> {
       context,
       MaterialPageRoute(
         builder: (context) => KelolaJadwalPage(
-          saatSimpan: (kegiatan) {
-            tambahKegiatan(kegiatan);
+          saatSimpan: (kegiatan) async {
+            await simpanKeApi(kegiatan);
           },
         ),
       ),
@@ -846,14 +969,25 @@ class JadwalPage extends StatelessWidget {
 
 class KelolaJadwalPage extends StatefulWidget {
   final Function(Map<String, dynamic>) saatSimpan;
+  final Map<String, dynamic>? kegiatanAwal;
 
-  const KelolaJadwalPage({super.key, required this.saatSimpan});
+  const KelolaJadwalPage({
+    super.key,
+    required this.saatSimpan,
+    this.kegiatanAwal,
+  });
 
   @override
   State<KelolaJadwalPage> createState() => _KelolaJadwalPageState();
 }
 
 class _KelolaJadwalPageState extends State<KelolaJadwalPage> {
+  DateTime? tanggalDipilih;
+  TimeOfDay? waktuMulai;
+  TimeOfDay? waktuSelesai;
+
+  bool sedangMenyimpan = false;
+
   final formKey = GlobalKey<FormState>();
 
   final namaController = TextEditingController();
@@ -865,33 +999,90 @@ class _KelolaJadwalPageState extends State<KelolaJadwalPage> {
   String waktuTerpilih = 'Pilih waktu';
   String anggotaTerpilih = 'Pilih anggota';
 
+  @override
+  void initState() {
+    super.initState();
+
+    final kegiatan = widget.kegiatanAwal;
+
+    if (kegiatan != null) {
+      namaController.text = kegiatan['nama'] ?? '';
+      lokasiController.text = kegiatan['lokasi'] ?? '';
+      deskripsiController.text = kegiatan['deskripsi'] ?? '';
+
+      divisiTerpilih = kegiatan['divisi'] ?? 'Protokoler';
+
+      final mulai = DateTime.parse(kegiatan['start_at']).toLocal();
+      final selesai = DateTime.parse(kegiatan['end_at']).toLocal();
+
+      tanggalDipilih = mulai;
+      waktuMulai = TimeOfDay.fromDateTime(mulai);
+      waktuSelesai = TimeOfDay.fromDateTime(selesai);
+
+      tanggalTerpilih = '${mulai.day} ${_namaBulan(mulai.month)} ${mulai.year}';
+
+      _perbaruiLabelWaktu();
+    }
+  }
+
+  void _perbaruiLabelWaktu() {
+    if (waktuMulai == null || waktuSelesai == null) {
+      waktuTerpilih = 'Pilih waktu';
+      return;
+    }
+
+    String formatJam(TimeOfDay waktu) {
+      return '${waktu.hour.toString().padLeft(2, '0')}:'
+          '${waktu.minute.toString().padLeft(2, '0')}';
+    }
+
+    waktuTerpilih =
+        '${formatJam(waktuMulai!)} - '
+        '${formatJam(waktuSelesai!)} WIB';
+  }
+
   Future<void> pilihTanggal() async {
     final tanggal = await showDatePicker(
       context: context,
-      initialDate: DateTime(2026, 12, 10),
+      initialDate: tanggalDipilih ?? DateTime.now(),
       firstDate: DateTime(2025),
       lastDate: DateTime(2035),
     );
 
     if (tanggal != null) {
       setState(() {
+        tanggalDipilih = tanggal;
+
         tanggalTerpilih =
             '${tanggal.day} ${_namaBulan(tanggal.month)} ${tanggal.year}';
       });
     }
   }
 
-  Future<void> pilihWaktu() async {
+  Future<void> pilihWaktuMulai() async {
     final waktu = await showTimePicker(
       context: context,
-      initialTime: const TimeOfDay(hour: 8, minute: 0),
+      initialTime: waktuMulai ?? const TimeOfDay(hour: 8, minute: 0),
     );
 
     if (waktu != null) {
       setState(() {
-        waktuTerpilih =
-            '${waktu.hour.toString().padLeft(2, '0')}:'
-            '${waktu.minute.toString().padLeft(2, '0')} WIB';
+        waktuMulai = waktu;
+        _perbaruiLabelWaktu();
+      });
+    }
+  }
+
+  Future<void> pilihWaktuSelesai() async {
+    final waktu = await showTimePicker(
+      context: context,
+      initialTime: waktuSelesai ?? const TimeOfDay(hour: 10, minute: 0),
+    );
+
+    if (waktu != null) {
+      setState(() {
+        waktuSelesai = waktu;
+        _perbaruiLabelWaktu();
       });
     }
   }
@@ -914,36 +1105,102 @@ class _KelolaJadwalPageState extends State<KelolaJadwalPage> {
     return namaBulan[bulan - 1];
   }
 
-  void simpanJadwal() {
+  Future<void> simpanJadwal() async {
     if (!formKey.currentState!.validate()) return;
 
-    if (tanggalTerpilih == 'Pilih tanggal' || waktuTerpilih == 'Pilih waktu') {
+    if (tanggalDipilih == null || waktuMulai == null || waktuSelesai == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Tanggal dan waktu harus dipilih.')),
+        const SnackBar(
+          content: Text(
+            'Tanggal, waktu mulai, dan waktu selesai harus dipilih.',
+          ),
+        ),
       );
       return;
     }
 
-    final kegiatan = {
-      'nama': namaController.text,
-      'divisi': divisiTerpilih,
-      'tanggal': tanggalTerpilih,
-      'waktu': waktuTerpilih,
-      'lokasi': lokasiController.text,
-      'deskripsi': deskripsiController.text,
-      'anggota': anggotaTerpilih == 'Pilih anggota'
-          ? <String>[]
-          : <String>[anggotaTerpilih],
-      'pembaruan': 'Jadwal baru saja ditambahkan.',
-    };
+    final tanggal = tanggalDipilih!;
 
-    widget.saatSimpan(kegiatan);
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Jadwal berhasil ditambahkan.')),
+    final mulai = DateTime(
+      tanggal.year,
+      tanggal.month,
+      tanggal.day,
+      waktuMulai!.hour,
+      waktuMulai!.minute,
     );
 
-    Navigator.pop(context);
+    final selesai = DateTime(
+      tanggal.year,
+      tanggal.month,
+      tanggal.day,
+      waktuSelesai!.hour,
+      waktuSelesai!.minute,
+    );
+
+    if (!selesai.isAfter(mulai)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Waktu selesai harus setelah waktu mulai.'),
+        ),
+      );
+      return;
+    }
+
+    setState(() {
+      sedangMenyimpan = true;
+    });
+
+    try {
+      final kegiatan = {
+        'nama': namaController.text.trim(),
+        'divisi': divisiTerpilih,
+        'division_id': daftarDivisi.indexOf(divisiTerpilih) + 1,
+        'tanggal': tanggalTerpilih,
+        'waktu': waktuTerpilih,
+        'start_at': mulai.toUtc().toIso8601String(),
+        'end_at': selesai.toUtc().toIso8601String(),
+        'lokasi': lokasiController.text.trim(),
+        'deskripsi': deskripsiController.text.trim(),
+        'anggota': anggotaTerpilih == 'Pilih anggota'
+            ? <String>[]
+            : <String>[anggotaTerpilih],
+        'pembaruan': 'Jadwal kegiatan diperbarui.',
+      };
+
+      await widget.saatSimpan(kegiatan);
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            widget.kegiatanAwal == null
+                ? 'Jadwal berhasil ditambahkan.'
+                : 'Jadwal berhasil diperbarui.',
+          ),
+          backgroundColor: Colors.green,
+        ),
+      );
+
+      Navigator.pop(context);
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Gagal menyimpan jadwal: ${e.toString().replaceFirst('Exception: ', '')}',
+          ),
+          backgroundColor: Colors.red,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          sedangMenyimpan = false;
+        });
+      }
+    }
   }
 
   @override
@@ -1027,10 +1284,28 @@ class _KelolaJadwalPageState extends State<KelolaJadwalPage> {
               ),
 
               _labelForm('Waktu Kegiatan'),
-              _pilihanForm(
-                teks: waktuTerpilih,
-                ikon: Icons.access_time,
-                aksi: pilihWaktu,
+              Row(
+                children: [
+                  Expanded(
+                    child: _pilihanForm(
+                      teks: waktuMulai == null
+                          ? 'Waktu mulai'
+                          : '${waktuMulai!.hour.toString().padLeft(2, '0')}:${waktuMulai!.minute.toString().padLeft(2, '0')} WIB',
+                      ikon: Icons.access_time,
+                      aksi: pilihWaktuMulai,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _pilihanForm(
+                      teks: waktuSelesai == null
+                          ? 'Waktu selesai'
+                          : '${waktuSelesai!.hour.toString().padLeft(2, '0')}:${waktuSelesai!.minute.toString().padLeft(2, '0')} WIB',
+                      ikon: Icons.access_time_filled,
+                      aksi: pilihWaktuSelesai,
+                    ),
+                  ),
+                ],
               ),
 
               _labelForm('Lokasi'),
