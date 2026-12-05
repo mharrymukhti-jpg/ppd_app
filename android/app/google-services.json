@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "871791047604",
+    "project_id": "ppd-app-571b5",
+    "storage_bucket": "ppd-app-571b5.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:871791047604:android:d9969ed7a755db0289b8e1",
+        "android_client_info": {
+          "package_name": "com.example.ppd_app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "871791047604-74glk9u7odbccvjrq2jsjb2nclto0083.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA1sLHA-MouWcXgRxyD89AyvSmoDTyqYCw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "871791047604-74glk9u7odbccvjrq2jsjb2nclto0083.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
