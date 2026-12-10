@@ -370,7 +370,6 @@ class ApiService {
     throw Exception(data['message'] ?? 'Gagal mengambil detail prestasi');
   }
 
-  // Mengajukan prestasi oleh Anggota
   // Menambahkan prestasi untuk anggota oleh Admin atau Pengurus
   static Future<Map<String, dynamic>> createAchievement({
     required String token,
@@ -378,19 +377,32 @@ class ApiService {
     required String title,
     String? description,
     required String achievementDate,
-    String? proof,
+    XFile? proofFile,
   }) async {
-    final response = await http.post(
+    final request = http.MultipartRequest(
+      'POST',
       Uri.parse('$baseUrl/achievements'),
-      headers: _authHeaders(token),
-      body: jsonEncode({
-        'user_id': userId,
-        'title': title,
-        'description': description,
-        'achievement_date': achievementDate,
-        'proof': proof,
-      }),
     );
+
+    request.headers.addAll({
+      'Accept': 'application/json',
+      'Authorization': 'Bearer $token',
+    });
+
+    request.fields['user_id'] = userId.toString();
+    request.fields['title'] = title;
+    request.fields['description'] = description ?? '';
+    request.fields['achievement_date'] = achievementDate;
+
+    // Tambahkan foto jika pengguna memilih foto
+    if (proofFile != null) {
+      request.files.add(
+        await http.MultipartFile.fromPath('proof', proofFile.path),
+      );
+    }
+
+    final streamedResponse = await request.send();
+    final response = await http.Response.fromStream(streamedResponse);
 
     final data = jsonDecode(response.body);
 
@@ -402,25 +414,38 @@ class ApiService {
   }
 
   // Mengedit prestasi oleh Admin atau Pengurus
+
   static Future<Map<String, dynamic>> updateAchievement({
     required String token,
     required int achievementId,
     required String title,
     String? description,
     required String achievementDate,
-    String? proof,
+    XFile? proofFile,
   }) async {
-    final response = await http.put(
+    final request = http.MultipartRequest(
+      'POST',
       Uri.parse('$baseUrl/achievements/$achievementId'),
-      headers: _authHeaders(token),
-      body: jsonEncode({
-        'title': title,
-        'description': description,
-        'achievement_date': achievementDate,
-        'proof': proof,
-      }),
     );
 
+    request.headers.addAll({
+      'Accept': 'application/json',
+      'Authorization': 'Bearer $token',
+    });
+
+    request.fields['_method'] = 'PUT';
+    request.fields['title'] = title;
+    request.fields['description'] = description ?? '';
+    request.fields['achievement_date'] = achievementDate;
+
+    if (proofFile != null) {
+      request.files.add(
+        await http.MultipartFile.fromPath('proof', proofFile.path),
+      );
+    }
+
+    final streamedResponse = await request.send();
+    final response = await http.Response.fromStream(streamedResponse);
     final data = jsonDecode(response.body);
 
     if (response.statusCode == 200) {

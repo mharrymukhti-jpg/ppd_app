@@ -399,6 +399,7 @@ class _MainPageState extends State<MainPage> {
         title: data['nama'],
         description: data['keterangan'],
         achievementDate: data['achievement_date'],
+        proofFile: data['proof_file'] as XFile?,
       );
 
       await muatPrestasi();
@@ -532,6 +533,7 @@ class _MainPageState extends State<MainPage> {
         title: prestasi['nama'],
         description: prestasi['keterangan'],
         achievementDate: prestasi['achievement_date'],
+        proofFile: prestasi['proof_file'] as XFile?,
       );
 
       await muatPrestasi();
@@ -1977,18 +1979,54 @@ class PrestasiPage extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Container(
-                          width: double.infinity,
-                          height: 125,
-                          decoration: BoxDecoration(
-                            color: warnaMuda,
-                            borderRadius: BorderRadius.circular(9),
-                          ),
-                          child: Icon(
-                            prestasi['ikon'] ?? Icons.emoji_events,
-                            size: 65,
-                            color: warnaUtama,
-                          ),
+                        Builder(
+                          builder: (context) {
+                            final proof = prestasi['proof']?.toString();
+
+                            final fotoUrl = proof == null || proof.isEmpty
+                                ? null
+                                : '${ApiService.baseUrl.replaceFirst('/api', '')}/storage/$proof';
+
+                            return Container(
+                              width: double.infinity,
+                              height: 125,
+                              decoration: BoxDecoration(
+                                color: warnaMuda,
+                                borderRadius: BorderRadius.circular(9),
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: fotoUrl == null
+                                  ? Icon(
+                                      prestasi['ikon'] ?? Icons.emoji_events,
+                                      size: 65,
+                                      color: warnaUtama,
+                                    )
+                                  : Image.network(
+                                      fotoUrl,
+                                      width: double.infinity,
+                                      height: 125,
+                                      fit: BoxFit.cover,
+                                      errorBuilder:
+                                          (context, error, stackTrace) {
+                                            return Icon(
+                                              Icons.broken_image_outlined,
+                                              size: 55,
+                                              color: warnaUtama,
+                                            );
+                                          },
+                                      loadingBuilder:
+                                          (context, child, loadingProgress) {
+                                            if (loadingProgress == null)
+                                              return child;
+
+                                            return const Center(
+                                              child:
+                                                  CircularProgressIndicator(),
+                                            );
+                                          },
+                                    ),
+                            );
+                          },
                         ),
                         const SizedBox(height: 12),
                         Text(
@@ -2139,6 +2177,9 @@ class _EditPrestasiPageState extends State<EditPrestasiPage> {
   late final TextEditingController namaController;
   late final TextEditingController keteranganController;
 
+  XFile? fotoPrestasi;
+  final ImagePicker pemilihFoto = ImagePicker();
+
   late DateTime tanggal;
   bool sedangMenyimpan = false;
 
@@ -2155,6 +2196,38 @@ class _EditPrestasiPageState extends State<EditPrestasiPage> {
     );
 
     tanggal = DateTime.parse(widget.prestasi['achievement_date'].toString());
+  }
+
+  Future<void> pilihFoto() async {
+    try {
+      final XFile? hasil = await pemilihFoto.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 80,
+        maxWidth: 1920,
+      );
+
+      if (hasil == null) return;
+
+      final ukuranFile = await hasil.length();
+
+      if (ukuranFile > 5 * 1024 * 1024) {
+        if (!mounted) return;
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Ukuran foto maksimal 5 MB.')),
+        );
+        return;
+      }
+
+      setState(() {
+        fotoPrestasi = hasil;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Gagal memilih foto: $e')));
+    }
   }
 
   String formatTanggal(DateTime value) {
@@ -2213,6 +2286,7 @@ class _EditPrestasiPageState extends State<EditPrestasiPage> {
         'keterangan': keteranganController.text.trim(),
         'achievement_date':
             '${tanggal.year}-${tanggal.month.toString().padLeft(2, '0')}-${tanggal.day.toString().padLeft(2, '0')}',
+        'proof_file': fotoPrestasi,
       });
 
       if (!mounted) return;
@@ -2276,6 +2350,77 @@ class _EditPrestasiPageState extends State<EditPrestasiPage> {
               ),
             ),
 
+            _labelForm('Foto Dokumentasi'),
+
+            InkWell(
+              onTap: pilihFoto,
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                width: double.infinity,
+                height: 190,
+                decoration: BoxDecoration(
+                  color: warnaMuda,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.grey.shade300),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: fotoPrestasi != null
+                      ? Image.file(
+                          File(fotoPrestasi!.path),
+                          width: double.infinity,
+                          height: 190,
+                          fit: BoxFit.cover,
+                        )
+                      : (widget.prestasi['proof'] != null &&
+                            widget.prestasi['proof'].toString().isNotEmpty)
+                      ? Image.network(
+                          '${ApiService.baseUrl.replaceFirst('/api', '')}/storage/${widget.prestasi['proof']}',
+                          width: double.infinity,
+                          height: 190,
+                          fit: BoxFit.cover,
+                          errorBuilder: (context, error, stackTrace) {
+                            return const Center(
+                              child: Icon(
+                                Icons.broken_image_outlined,
+                                size: 45,
+                              ),
+                            );
+                          },
+                        )
+                      : const Center(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                Icons.add_photo_alternate_outlined,
+                                size: 45,
+                                color: Colors.grey,
+                              ),
+                              SizedBox(height: 8),
+                              Text('Pilih foto dokumentasi'),
+                            ],
+                          ),
+                        ),
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 8),
+
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: pilihFoto,
+                icon: const Icon(Icons.photo_library_outlined),
+                label: Text(
+                  fotoPrestasi != null ? 'Ganti Foto' : 'Pilih Foto Baru',
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 12),
+
             _labelForm('Tanggal Prestasi'),
             _pilihanForm(
               teks: formatTanggal(tanggal),
@@ -2333,6 +2478,8 @@ class TambahPrestasiPage extends StatefulWidget {
 class _TambahPrestasiPageState extends State<TambahPrestasiPage> {
   final namaController = TextEditingController();
   final keteranganController = TextEditingController();
+  XFile? fotoPrestasi;
+  final ImagePicker pemilihFoto = ImagePicker();
 
   List<dynamic> daftarAnggota = [];
   int? anggotaTerpilih;
@@ -2345,6 +2492,38 @@ class _TambahPrestasiPageState extends State<TambahPrestasiPage> {
   void initState() {
     super.initState();
     muatAnggota();
+  }
+
+  Future<void> pilihFoto() async {
+    try {
+      final XFile? hasil = await pemilihFoto.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 80,
+        maxWidth: 1920,
+      );
+
+      if (hasil == null) return;
+
+      final ukuranFile = await hasil.length();
+
+      if (ukuranFile > 5 * 1024 * 1024) {
+        if (!mounted) return;
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Ukuran foto maksimal 5 MB.')),
+        );
+        return;
+      }
+
+      setState(() {
+        fotoPrestasi = hasil;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Gagal memilih foto: $e')));
+    }
   }
 
   Future<void> muatAnggota() async {
@@ -2441,6 +2620,7 @@ class _TambahPrestasiPageState extends State<TambahPrestasiPage> {
         'nama': namaController.text.trim(),
         'keterangan': keteranganController.text.trim(),
         'achievement_date': formatTanggal(tanggal!),
+        'proof_file': fotoPrestasi,
       });
 
       if (!mounted) return;
@@ -2561,34 +2741,81 @@ class _TambahPrestasiPageState extends State<TambahPrestasiPage> {
             ),
 
             _labelForm('Foto Dokumentasi'),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(22),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                border: Border.all(color: Colors.grey.shade300),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const Column(
-                children: [
-                  Icon(
-                    Icons.cloud_upload_outlined,
-                    size: 35,
-                    color: Color(0xFF4930A5),
-                  ),
-                  SizedBox(height: 8),
-                  Text(
-                    'Unggah foto atau berkas dokumentasi',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 11),
-                  ),
-                  SizedBox(height: 4),
-                  Text(
-                    'Fitur unggah berkas akan diintegrasikan berikutnya.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 9, color: Colors.grey),
-                  ),
-                ],
+            InkWell(
+              onTap: sedangMenyimpan ? null : pilihFoto,
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  border: Border.all(color: Colors.grey.shade300),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: fotoPrestasi == null
+                    ? const Column(
+                        children: [
+                          Icon(
+                            Icons.cloud_upload_outlined,
+                            size: 35,
+                            color: Color(0xFF4930A5),
+                          ),
+                          SizedBox(height: 8),
+                          Text(
+                            'Pilih foto dokumentasi',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                          SizedBox(height: 4),
+                          Text(
+                            'Format JPG, JPEG, PNG, atau WEBP. Maksimal 5 MB.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 10, color: Colors.grey),
+                          ),
+                        ],
+                      )
+                    : Column(
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: Image.file(
+                              File(fotoPrestasi!.path),
+                              width: double.infinity,
+                              height: 190,
+                              fit: BoxFit.cover,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(
+                                Icons.photo,
+                                color: Color(0xFF4930A5),
+                                size: 18,
+                              ),
+                              const SizedBox(width: 6),
+                              const Text(
+                                'Foto berhasil dipilih',
+                                style: TextStyle(fontSize: 11),
+                              ),
+                              IconButton(
+                                onPressed: sedangMenyimpan
+                                    ? null
+                                    : () {
+                                        setState(() {
+                                          fotoPrestasi = null;
+                                        });
+                                      },
+                                icon: const Icon(
+                                  Icons.delete_outline,
+                                  color: Colors.red,
+                                ),
+                                tooltip: 'Hapus foto',
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
               ),
             ),
 
@@ -2648,6 +2875,22 @@ class _ProfilPageState extends State<ProfilPage> {
   void initState() {
     super.initState();
     dataUser = Map<String, dynamic>.from(widget.user);
+
+    muatProfilTerbaru();
+  }
+
+  Future<void> muatProfilTerbaru() async {
+    try {
+      final hasil = await ApiService.getProfile(widget.token);
+
+      if (!mounted) return;
+
+      setState(() {
+        dataUser = Map<String, dynamic>.from(hasil);
+      });
+    } catch (e) {
+      debugPrint('Gagal memuat profil terbaru: $e');
+    }
   }
 
   Future<void> editProfil() async {
@@ -4058,6 +4301,12 @@ class _DetailPrestasiPageState extends State<DetailPrestasiPage> {
 
     final status = (data['status'] ?? '-').toString();
 
+    final proof = data['proof']?.toString();
+
+    final fotoUrl = proof == null || proof.isEmpty
+        ? null
+        : '${ApiService.baseUrl.replaceFirst('/api', '')}/storage/$proof';
+
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -4065,22 +4314,69 @@ class _DetailPrestasiPageState extends State<DetailPrestasiPage> {
         children: [
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.symmetric(vertical: 30),
             decoration: BoxDecoration(
               color: warnaMuda,
               borderRadius: BorderRadius.circular(14),
             ),
+            clipBehavior: Clip.antiAlias,
             child: Column(
               children: [
-                Icon(Icons.emoji_events, color: warnaUtama, size: 65),
-                const SizedBox(height: 12),
-                const Text(
-                  'DOKUMENTASI PRESTASI',
-                  style: TextStyle(
-                    fontSize: 11,
-                    letterSpacing: 1,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.grey,
+                if (fotoUrl != null)
+                  Image.network(
+                    fotoUrl,
+                    width: double.infinity,
+                    height: 230,
+                    fit: BoxFit.contain,
+                    errorBuilder: (context, error, stackTrace) {
+                      return SizedBox(
+                        height: 180,
+                        child: Center(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                Icons.broken_image_outlined,
+                                size: 50,
+                                color: warnaUtama,
+                              ),
+                              const SizedBox(height: 8),
+                              const Text('Foto gagal dimuat'),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                    loadingBuilder: (context, child, loadingProgress) {
+                      if (loadingProgress == null) return child;
+
+                      return const SizedBox(
+                        height: 180,
+                        child: Center(child: CircularProgressIndicator()),
+                      );
+                    },
+                  )
+                else
+                  SizedBox(
+                    height: 180,
+                    child: Center(
+                      child: Icon(
+                        Icons.emoji_events,
+                        color: warnaUtama,
+                        size: 65,
+                      ),
+                    ),
+                  ),
+
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 15),
+                  child: Text(
+                    'DOKUMENTASI PRESTASI',
+                    style: TextStyle(
+                      fontSize: 11,
+                      letterSpacing: 1,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.grey,
+                    ),
                   ),
                 ),
               ],
