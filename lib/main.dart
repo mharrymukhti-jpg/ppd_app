@@ -1,5 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:image_picker/image_picker.dart';
 
 import 'services/api_service.dart';
 
@@ -127,18 +130,20 @@ class _MainPageState extends State<MainPage> {
   int halamanAktif = 0;
 
   List<Map<String, dynamic>> daftarKegiatan = [];
-  late List<Map<String, dynamic>> daftarPrestasi;
+  List<Map<String, dynamic>> daftarPrestasi = [];
 
   bool sedangMemuatJadwal = true;
   String? errorJadwal;
+
+  bool sedangMemuatPrestasi = true;
+  String? errorPrestasi;
 
   @override
   void initState() {
     super.initState();
 
-    daftarPrestasi = List.from(dataAwalPrestasi);
-
     muatJadwal();
+    muatPrestasi();
   }
 
   // Mengambil jadwal dari Laravel API
@@ -196,6 +201,57 @@ class _MainPageState extends State<MainPage> {
     }
   }
 
+  // Mengambil daftar prestasi dari Laravel API
+  Future<void> muatPrestasi() async {
+    setState(() {
+      sedangMemuatPrestasi = true;
+      errorPrestasi = null;
+    });
+
+    try {
+      final hasil = await ApiService.getAchievements(widget.token);
+
+      final List<Map<String, dynamic>> data = hasil.map((item) {
+        final prestasi = Map<String, dynamic>.from(item);
+
+        final division = prestasi['division'];
+        final tanggal = DateTime.parse(prestasi['achievement_date'].toString());
+
+        return {
+          'id': prestasi['id'],
+          'nama': prestasi['title'] ?? '-',
+          'divisi': division is Map ? division['name'] ?? '-' : '-',
+          'tanggal':
+              '${tanggal.day} ${namaBulan(tanggal.month)} ${tanggal.year}',
+          'keterangan': prestasi['description'] ?? '-',
+          'ikon': Icons.emoji_events,
+          'division_id': prestasi['division_id'],
+          'user_id': prestasi['user_id'],
+          'pemilik': prestasi['user'] is Map
+              ? prestasi['user']['name'] ?? '-'
+              : '-',
+          'status': prestasi['status'] ?? '-',
+          'proof': prestasi['proof'],
+          'achievement_date': prestasi['achievement_date'],
+        };
+      }).toList();
+
+      if (!mounted) return;
+
+      setState(() {
+        daftarPrestasi = data;
+        sedangMemuatPrestasi = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        sedangMemuatPrestasi = false;
+        errorPrestasi = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
   String namaBulan(int bulan) {
     const daftarBulan = [
       'Januari',
@@ -221,26 +277,28 @@ class _MainPageState extends State<MainPage> {
   }
 
   Future<void> simpanKeApi(Map<String, dynamic> data, {int? eventId}) async {
-    final hasil = eventId == null
-        ? await ApiService.createEvent(
-            token: widget.token,
-            title: data['nama'],
-            description: data['deskripsi'],
-            location: data['lokasi'],
-            startAt: data['start_at'],
-            endAt: data['end_at'],
-            divisionId: data['division_id'],
-          )
-        : await ApiService.updateEvent(
-            token: widget.token,
-            eventId: eventId,
-            title: data['nama'],
-            description: data['deskripsi'],
-            location: data['lokasi'],
-            startAt: data['start_at'],
-            endAt: data['end_at'],
-            divisionId: data['division_id'],
-          );
+    if (eventId == null) {
+      await ApiService.createEvent(
+        token: widget.token,
+        title: data['nama'],
+        description: data['deskripsi'],
+        location: data['lokasi'],
+        startAt: data['start_at'],
+        endAt: data['end_at'],
+        divisionId: data['division_id'],
+      );
+    } else {
+      await ApiService.updateEvent(
+        token: widget.token,
+        eventId: eventId,
+        title: data['nama'],
+        description: data['deskripsi'],
+        location: data['lokasi'],
+        startAt: data['start_at'],
+        endAt: data['end_at'],
+        divisionId: data['division_id'],
+      );
+    }
 
     await muatJadwal();
   }
@@ -329,10 +387,163 @@ class _MainPageState extends State<MainPage> {
     );
   }
 
-  void tambahPrestasi(Map<String, dynamic> prestasi) {
-    setState(() {
-      daftarPrestasi.insert(0, prestasi);
-    });
+  // Menyimpan perubahan prestasi ke Laravel API
+  Future<void> simpanPerubahanPrestasi(
+    int id,
+    Map<String, dynamic> data,
+  ) async {
+    try {
+      await ApiService.updateAchievement(
+        token: widget.token,
+        achievementId: id,
+        title: data['nama'],
+        description: data['keterangan'],
+        achievementDate: data['achievement_date'],
+      );
+
+      await muatPrestasi();
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Prestasi berhasil diperbarui.'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal memperbarui prestasi: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  // Menghapus prestasi dari Laravel API
+  Future<void> hapusPrestasi(int id) async {
+    final role = widget.user['role']?.toString();
+
+    final prestasi = daftarPrestasi.firstWhere(
+      (item) => int.tryParse(item['id'].toString()) == id,
+      orElse: () => <String, dynamic>{},
+    );
+
+    final divisiPengguna = int.tryParse(widget.user['division_id'].toString());
+
+    final divisiPrestasi = int.tryParse(prestasi['division_id'].toString());
+
+    final bolehHapus =
+        role == 'admin' ||
+        (role == 'pengurus' &&
+            divisiPengguna != null &&
+            divisiPengguna == divisiPrestasi);
+
+    if (!bolehHapus) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Kamu tidak memiliki akses menghapus prestasi ini.'),
+        ),
+      );
+      return;
+    }
+
+    try {
+      await ApiService.deleteAchievement(
+        token: widget.token,
+        achievementId: id,
+      );
+
+      await muatPrestasi();
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Prestasi berhasil dihapus.'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal menghapus prestasi: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  // Membuka halaman edit prestasi
+  void bukaEditPrestasi(Map<String, dynamic> prestasi) {
+    final id = int.tryParse(prestasi['id'].toString());
+
+    if (id == null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('ID prestasi tidak valid.')));
+      return;
+    }
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => EditPrestasiPage(
+          prestasi: prestasi,
+          saatSimpan: (data) async {
+            await simpanPerubahanPrestasi(id, data);
+          },
+        ),
+      ),
+    );
+  }
+
+  // Membuka halaman detail prestasi
+  void bukaDetailPrestasi(Map<String, dynamic> prestasi) {
+    final id = int.tryParse(prestasi['id'].toString());
+
+    if (id == null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('ID prestasi tidak valid.')));
+      return;
+    }
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) =>
+            DetailPrestasiPage(token: widget.token, achievementId: id),
+      ),
+    );
+  }
+
+  // Menyimpan prestasi ke Laravel API
+  Future<void> tambahPrestasi(Map<String, dynamic> prestasi) async {
+    try {
+      await ApiService.createAchievement(
+        token: widget.token,
+        userId: prestasi['user_id'],
+        title: prestasi['nama'],
+        description: prestasi['keterangan'],
+        achievementDate: prestasi['achievement_date'],
+      );
+
+      await muatPrestasi();
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Prestasi berhasil disimpan.')),
+      );
+    } catch (e) {
+      throw Exception(e.toString());
+    }
   }
 
   @override
@@ -354,6 +565,9 @@ class _MainPageState extends State<MainPage> {
       PrestasiPage(
         daftarPrestasi: daftarPrestasi,
         saatTambahDitekan: bukaTambahPrestasi,
+        saatEditDitekan: bukaEditPrestasi,
+        saatHapusDitekan: hapusPrestasi,
+        saatDetailDitekan: bukaDetailPrestasi,
         bolehKelola:
             widget.user['role'] == 'admin' || widget.user['role'] == 'pengurus',
       ),
@@ -438,11 +652,8 @@ class _MainPageState extends State<MainPage> {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (context) => TambahPrestasiPage(
-          saatSimpan: (prestasi) {
-            tambahPrestasi(prestasi);
-          },
-        ),
+        builder: (context) =>
+            TambahPrestasiPage(token: widget.token, saatSimpan: tambahPrestasi),
       ),
     );
   }
@@ -503,7 +714,7 @@ PreferredSizeWidget headerPPD(String judul, {bool tampilNotifikasi = false}) {
 // HALAMAN 1: BERANDA
 // ======================================================
 
-class BerandaPage extends StatelessWidget {
+class BerandaPage extends StatefulWidget {
   final List<Map<String, dynamic>> daftarKegiatan;
   final Function(Map<String, dynamic>) saatKegiatanDitekan;
 
@@ -514,7 +725,22 @@ class BerandaPage extends StatelessWidget {
   });
 
   @override
+  State<BerandaPage> createState() => _BerandaPageState();
+}
+
+class _BerandaPageState extends State<BerandaPage> {
+  String divisiTerpilih = 'Semua Divisi';
+
+  @override
   Widget build(BuildContext context) {
+    // Filter kegiatan berdasarkan divisi yang dipilih.
+    final kegiatanTersaring = divisiTerpilih == 'Semua Divisi'
+        ? widget.daftarKegiatan
+        : widget.daftarKegiatan.where((kegiatan) {
+            return (kegiatan['divisi'] ?? '').toString().trim().toLowerCase() ==
+                divisiTerpilih.trim().toLowerCase();
+          }).toList();
+
     return Scaffold(
       backgroundColor: const Color(0xFFF8F7FC),
       appBar: headerPPD('Jadwal Dinas PPD', tampilNotifikasi: true),
@@ -594,28 +820,89 @@ class BerandaPage extends StatelessWidget {
               crossAxisSpacing: 10,
               mainAxisSpacing: 10,
               childAspectRatio: 2.5,
-              children: const [
-                KartuDivisi(nama: 'Protokoler', ikon: Icons.mic),
-                KartuDivisi(nama: 'Ambassador', ikon: Icons.star),
-                KartuDivisi(nama: 'Paduan Suara', ikon: Icons.music_note),
-                KartuDivisi(nama: 'Seni Budaya', ikon: Icons.theater_comedy),
+              children: [
+                KartuDivisi(
+                  nama: 'Protokoler',
+                  ikon: Icons.mic,
+                  terpilih: divisiTerpilih == 'Protokoler',
+                  saatDitekan: () {
+                    setState(() {
+                      divisiTerpilih = 'Protokoler';
+                    });
+                  },
+                ),
+                KartuDivisi(
+                  nama: 'Ambassador',
+                  ikon: Icons.star,
+                  terpilih: divisiTerpilih == 'Ambassador',
+                  saatDitekan: () {
+                    setState(() {
+                      divisiTerpilih = 'Ambassador';
+                    });
+                  },
+                ),
+                KartuDivisi(
+                  nama: 'Paduan Suara',
+                  ikon: Icons.music_note,
+                  terpilih: divisiTerpilih == 'Paduan Suara',
+                  saatDitekan: () {
+                    setState(() {
+                      divisiTerpilih = 'Paduan Suara';
+                    });
+                  },
+                ),
+                KartuDivisi(
+                  nama: 'Seni Budaya',
+                  ikon: Icons.theater_comedy,
+                  terpilih: divisiTerpilih == 'Seni Budaya',
+                  saatDitekan: () {
+                    setState(() {
+                      divisiTerpilih = 'Seni Budaya';
+                    });
+                  },
+                ),
               ],
             ),
 
-            const SizedBox(height: 22),
+            // Tombol untuk menghapus filter
+            if (divisiTerpilih != 'Semua Divisi')
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: () {
+                    setState(() {
+                      divisiTerpilih = 'Semua Divisi';
+                    });
+                  },
+                  icon: const Icon(Icons.refresh, size: 16),
+                  label: const Text(
+                    'Tampilkan Semua Divisi',
+                    style: TextStyle(fontSize: 11),
+                  ),
+                  style: TextButton.styleFrom(foregroundColor: warnaUtama),
+                ),
+              ),
+
+            const SizedBox(height: 10),
 
             // Judul daftar kegiatan
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text(
-                  'Jadwal Kegiatan Terbaru',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                Expanded(
+                  child: Text(
+                    divisiTerpilih == 'Semua Divisi'
+                        ? 'Jadwal Kegiatan Terbaru'
+                        : 'Kegiatan $divisiTerpilih',
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
                 ),
                 TextButton(
                   onPressed: () {
-                    // Navigasi ke menu Jadwal dikerjakan
-                    // melalui BottomNavigationBar.
+                    // Navigasi ke menu Jadwal melalui BottomNavigationBar.
                   },
                   child: const Text(
                     'Lihat Semua >',
@@ -627,21 +914,27 @@ class BerandaPage extends StatelessWidget {
 
             const SizedBox(height: 5),
 
-            if (daftarKegiatan.isEmpty)
-              const Center(
+            if (kegiatanTersaring.isEmpty)
+              Center(
                 child: Padding(
-                  padding: EdgeInsets.all(20),
-                  child: Text('Belum ada jadwal kegiatan.'),
+                  padding: const EdgeInsets.all(20),
+                  child: Text(
+                    widget.daftarKegiatan.isEmpty
+                        ? 'Belum ada jadwal kegiatan.'
+                        : 'Belum ada kegiatan untuk divisi $divisiTerpilih.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                  ),
                 ),
               ),
 
-            ...daftarKegiatan
+            ...kegiatanTersaring
                 .take(3)
                 .map(
                   (kegiatan) => KartuJadwal(
                     kegiatan: kegiatan,
                     saatDitekan: () {
-                      saatKegiatanDitekan(kegiatan);
+                      widget.saatKegiatanDitekan(kegiatan);
                     },
                     bolehKelola: false,
                     saatEdit: () {},
@@ -662,32 +955,45 @@ class BerandaPage extends StatelessWidget {
 class KartuDivisi extends StatelessWidget {
   final String nama;
   final IconData ikon;
+  final bool terpilih;
+  final VoidCallback saatDitekan;
 
-  const KartuDivisi({super.key, required this.nama, required this.ikon});
+  const KartuDivisi({
+    super.key,
+    required this.nama,
+    required this.ikon,
+    this.terpilih = false,
+    required this.saatDitekan,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: warnaMuda,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(ikon, color: warnaUtama, size: 21),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              nama,
-              style: const TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: Color(0xFF34265F),
+    return InkWell(
+      onTap: saatDitekan,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        decoration: BoxDecoration(
+          color: terpilih ? warnaUtama : warnaMuda,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: terpilih ? warnaUtama : Colors.transparent),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(ikon, color: terpilih ? Colors.white : warnaUtama, size: 21),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                nama,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: terpilih ? Colors.white : const Color(0xFF34265F),
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1600,12 +1906,18 @@ Widget _pilihanForm({
 class PrestasiPage extends StatelessWidget {
   final List<Map<String, dynamic>> daftarPrestasi;
   final VoidCallback saatTambahDitekan;
+  final Function(Map<String, dynamic>) saatEditDitekan;
+  final Function(Map<String, dynamic>) saatDetailDitekan;
+  final Function(int) saatHapusDitekan;
   final bool bolehKelola;
 
   const PrestasiPage({
     super.key,
     required this.daftarPrestasi,
     required this.saatTambahDitekan,
+    required this.saatEditDitekan,
+    required this.saatDetailDitekan,
+    required this.saatHapusDitekan,
     required this.bolehKelola,
   });
 
@@ -1655,70 +1967,149 @@ class PrestasiPage extends StatelessWidget {
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Container(
-                        width: double.infinity,
-                        height: 125,
-                        decoration: BoxDecoration(
-                          color: warnaMuda,
-                          borderRadius: BorderRadius.circular(9),
-                        ),
-                        child: Icon(
-                          prestasi['ikon'] ?? Icons.emoji_events,
-                          size: 65,
-                          color: warnaUtama,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        prestasi['nama'] ?? '-',
-                        style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: warnaMuda,
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        child: Text(
-                          prestasi['divisi'] ?? '-',
-                          style: TextStyle(
-                            fontSize: 10,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () {
+                    saatDetailDitekan(prestasi);
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Container(
+                          width: double.infinity,
+                          height: 125,
+                          decoration: BoxDecoration(
+                            color: warnaMuda,
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                          child: Icon(
+                            prestasi['ikon'] ?? Icons.emoji_events,
+                            size: 65,
                             color: warnaUtama,
-                            fontWeight: FontWeight.w600,
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 9),
-                      Row(
-                        children: [
-                          const Icon(
-                            Icons.calendar_month,
-                            size: 14,
-                            color: Colors.grey,
+                        const SizedBox(height: 12),
+                        Text(
+                          prestasi['nama'] ?? '-',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
                           ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              prestasi['tanggal'] ?? '-',
-                              style: const TextStyle(fontSize: 11),
+                        ),
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: warnaMuda,
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Text(
+                            prestasi['divisi'] ?? '-',
+                            style: TextStyle(
+                              fontSize: 10,
+                              color: warnaUtama,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
-                          Icon(Icons.arrow_circle_right, color: warnaUtama),
+                        ),
+                        const SizedBox(height: 9),
+
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.calendar_month,
+                              size: 14,
+                              color: Colors.grey,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                prestasi['tanggal'] ?? '-',
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                            ),
+                            Icon(Icons.arrow_circle_right, color: warnaUtama),
+                          ],
+                        ),
+
+                        if (bolehKelola) ...[
+                          const SizedBox(height: 10),
+                          const Divider(height: 1),
+                          const SizedBox(height: 5),
+
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              TextButton.icon(
+                                onPressed: () {
+                                  saatEditDitekan(prestasi);
+                                },
+                                icon: const Icon(Icons.edit_outlined, size: 16),
+                                label: const Text('Edit'),
+                                style: TextButton.styleFrom(
+                                  foregroundColor: warnaUtama,
+                                ),
+                              ),
+
+                              TextButton.icon(
+                                onPressed: () async {
+                                  final konfirmasi = await showDialog<bool>(
+                                    context: context,
+                                    builder: (dialogContext) => AlertDialog(
+                                      title: const Text('Hapus Prestasi'),
+                                      content: Text(
+                                        'Apakah kamu yakin ingin menghapus '
+                                        '"${prestasi['nama']}"?',
+                                      ),
+                                      actions: [
+                                        TextButton(
+                                          onPressed: () {
+                                            Navigator.pop(dialogContext, false);
+                                          },
+                                          child: const Text('Batal'),
+                                        ),
+                                        FilledButton(
+                                          style: FilledButton.styleFrom(
+                                            backgroundColor: Colors.red,
+                                          ),
+                                          onPressed: () {
+                                            Navigator.pop(dialogContext, true);
+                                          },
+                                          child: const Text('Hapus'),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+
+                                  if (konfirmasi == true) {
+                                    final id = int.tryParse(
+                                      prestasi['id'].toString(),
+                                    );
+
+                                    if (id != null) {
+                                      saatHapusDitekan(id);
+                                    }
+                                  }
+                                },
+                                icon: const Icon(
+                                  Icons.delete_outline,
+                                  size: 16,
+                                ),
+                                label: const Text('Hapus'),
+                                style: TextButton.styleFrom(
+                                  foregroundColor: Colors.red,
+                                ),
+                              ),
+                            ],
+                          ),
                         ],
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -1730,43 +2121,47 @@ class PrestasiPage extends StatelessWidget {
   }
 }
 
-// ======================================================
-// FORM TAMBAH PRESTASI
-// ======================================================
+class EditPrestasiPage extends StatefulWidget {
+  final Map<String, dynamic> prestasi;
+  final Future<void> Function(Map<String, dynamic>) saatSimpan;
 
-class TambahPrestasiPage extends StatefulWidget {
-  final Function(Map<String, dynamic>) saatSimpan;
-
-  const TambahPrestasiPage({super.key, required this.saatSimpan});
+  const EditPrestasiPage({
+    super.key,
+    required this.prestasi,
+    required this.saatSimpan,
+  });
 
   @override
-  State<TambahPrestasiPage> createState() => _TambahPrestasiPageState();
+  State<EditPrestasiPage> createState() => _EditPrestasiPageState();
 }
 
-class _TambahPrestasiPageState extends State<TambahPrestasiPage> {
-  final namaController = TextEditingController();
-  final keteranganController = TextEditingController();
+class _EditPrestasiPageState extends State<EditPrestasiPage> {
+  late final TextEditingController namaController;
+  late final TextEditingController keteranganController;
 
-  String divisi = 'Protokoler';
-  String tanggal = 'Pilih tanggal';
+  late DateTime tanggal;
+  bool sedangMenyimpan = false;
 
-  Future<void> pilihTanggal() async {
-    final hasil = await showDatePicker(
-      context: context,
-      initialDate: DateTime(2026, 12, 5),
-      firstDate: DateTime(2020),
-      lastDate: DateTime(2035),
+  @override
+  void initState() {
+    super.initState();
+
+    namaController = TextEditingController(
+      text: widget.prestasi['nama']?.toString() ?? '',
     );
 
-    if (hasil != null) {
-      setState(() {
-        tanggal =
-            '${hasil.day} ${_namaBulanPrestasi(hasil.month)} ${hasil.year}';
-      });
-    }
+    keteranganController = TextEditingController(
+      text: widget.prestasi['keterangan']?.toString() ?? '',
+    );
+
+    tanggal = DateTime.parse(widget.prestasi['achievement_date'].toString());
   }
 
-  String _namaBulanPrestasi(int bulan) {
+  String formatTanggal(DateTime value) {
+    return '${value.day} ${namaBulan(value.month)} ${value.year}';
+  }
+
+  String namaBulan(int bulan) {
     const bulanList = [
       'Januari',
       'Februari',
@@ -1781,7 +2176,289 @@ class _TambahPrestasiPageState extends State<TambahPrestasiPage> {
       'November',
       'Desember',
     ];
+
     return bulanList[bulan - 1];
+  }
+
+  Future<void> pilihTanggal() async {
+    final hasil = await showDatePicker(
+      context: context,
+      initialDate: tanggal,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2035),
+    );
+
+    if (hasil != null) {
+      setState(() {
+        tanggal = hasil;
+      });
+    }
+  }
+
+  Future<void> simpan() async {
+    if (namaController.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Nama prestasi harus diisi.')),
+      );
+      return;
+    }
+
+    setState(() {
+      sedangMenyimpan = true;
+    });
+
+    try {
+      await widget.saatSimpan({
+        'nama': namaController.text.trim(),
+        'keterangan': keteranganController.text.trim(),
+        'achievement_date':
+            '${tanggal.year}-${tanggal.month.toString().padLeft(2, '0')}-${tanggal.day.toString().padLeft(2, '0')}',
+      });
+
+      if (!mounted) return;
+      Navigator.pop(context);
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal menyimpan perubahan: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          sedangMenyimpan = false;
+        });
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    namaController.dispose();
+    keteranganController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFFF8F7FC),
+      appBar: AppBar(
+        title: const Text('Edit Prestasi'),
+        backgroundColor: Colors.white,
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _labelForm('Nama Prestasi'),
+            TextField(
+              controller: namaController,
+              decoration: _dekorasiInput('Masukkan nama prestasi'),
+            ),
+
+            _labelForm('Divisi'),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                border: Border.all(color: Colors.grey.shade300),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                widget.prestasi['divisi']?.toString() ?? '-',
+                style: const TextStyle(fontSize: 13),
+              ),
+            ),
+
+            _labelForm('Tanggal Prestasi'),
+            _pilihanForm(
+              teks: formatTanggal(tanggal),
+              ikon: Icons.calendar_month,
+              aksi: pilihTanggal,
+            ),
+
+            _labelForm('Keterangan'),
+            TextField(
+              controller: keteranganController,
+              maxLines: 3,
+              decoration: _dekorasiInput('Masukkan keterangan prestasi'),
+            ),
+
+            const SizedBox(height: 24),
+
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: sedangMenyimpan ? null : simpan,
+                style: FilledButton.styleFrom(
+                  backgroundColor: warnaUtama,
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                ),
+                child: sedangMenyimpan
+                    ? const CircularProgressIndicator(color: Colors.white)
+                    : const Text('Simpan Perubahan'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ======================================================
+// FORM TAMBAH PRESTASI
+// ======================================================
+
+class TambahPrestasiPage extends StatefulWidget {
+  final String token;
+  final Future<void> Function(Map<String, dynamic>) saatSimpan;
+
+  const TambahPrestasiPage({
+    super.key,
+    required this.token,
+    required this.saatSimpan,
+  });
+
+  @override
+  State<TambahPrestasiPage> createState() => _TambahPrestasiPageState();
+}
+
+class _TambahPrestasiPageState extends State<TambahPrestasiPage> {
+  final namaController = TextEditingController();
+  final keteranganController = TextEditingController();
+
+  List<dynamic> daftarAnggota = [];
+  int? anggotaTerpilih;
+  DateTime? tanggal;
+  bool sedangMemuatAnggota = true;
+  bool sedangMenyimpan = false;
+  String? errorAnggota;
+
+  @override
+  void initState() {
+    super.initState();
+    muatAnggota();
+  }
+
+  Future<void> muatAnggota() async {
+    try {
+      final hasil = await ApiService.getAchievementMembers(widget.token);
+
+      if (!mounted) return;
+
+      setState(() {
+        daftarAnggota = hasil;
+        sedangMemuatAnggota = false;
+        errorAnggota = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        sedangMemuatAnggota = false;
+        errorAnggota = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  Future<void> pilihTanggal() async {
+    final hasil = await showDatePicker(
+      context: context,
+      initialDate: tanggal ?? DateTime.now(),
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2035),
+    );
+
+    if (hasil != null) {
+      setState(() {
+        tanggal = hasil;
+      });
+    }
+  }
+
+  String formatTanggal(DateTime tanggal) {
+    final bulan = tanggal.month.toString().padLeft(2, '0');
+    final hari = tanggal.day.toString().padLeft(2, '0');
+
+    return '${tanggal.year}-$bulan-$hari';
+  }
+
+  String tampilanTanggal(DateTime tanggal) {
+    const bulanList = [
+      'Januari',
+      'Februari',
+      'Maret',
+      'April',
+      'Mei',
+      'Juni',
+      'Juli',
+      'Agustus',
+      'September',
+      'Oktober',
+      'November',
+      'Desember',
+    ];
+
+    return '${tanggal.day} ${bulanList[tanggal.month - 1]} ${tanggal.year}';
+  }
+
+  Future<void> simpanPrestasi() async {
+    if (namaController.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Nama prestasi harus diisi.')),
+      );
+      return;
+    }
+
+    if (anggotaTerpilih == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Pilih anggota terlebih dahulu.')),
+      );
+      return;
+    }
+
+    if (tanggal == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Tanggal prestasi harus diisi.')),
+      );
+      return;
+    }
+
+    setState(() {
+      sedangMenyimpan = true;
+    });
+
+    try {
+      await widget.saatSimpan({
+        'user_id': anggotaTerpilih,
+        'nama': namaController.text.trim(),
+        'keterangan': keteranganController.text.trim(),
+        'achievement_date': formatTanggal(tanggal!),
+      });
+
+      if (!mounted) return;
+
+      Navigator.pop(context);
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          sedangMenyimpan = false;
+        });
+      }
+    }
   }
 
   @override
@@ -1810,27 +2487,70 @@ class _TambahPrestasiPageState extends State<TambahPrestasiPage> {
               decoration: _dekorasiInput('Masukkan nama prestasi'),
             ),
 
-            _labelForm('Divisi'),
-            DropdownButtonFormField<String>(
-              value: divisi,
-              decoration: _dekorasiInput('Pilih divisi'),
-              items: daftarDivisi.map((item) {
-                return DropdownMenuItem(value: item, child: Text(item));
-              }).toList(),
-              onChanged: (value) {
-                if (value != null) {
-                  setState(() {
-                    divisi = value;
-                  });
-                }
-              },
-            ),
+            _labelForm('Anggota Pemilik Prestasi'),
+            if (sedangMemuatAnggota)
+              const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(15),
+                  child: CircularProgressIndicator(),
+                ),
+              )
+            else if (errorAnggota != null)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    errorAnggota!,
+                    style: const TextStyle(color: Colors.red),
+                  ),
+                  TextButton(
+                    onPressed: muatAnggota,
+                    child: const Text('Coba Lagi'),
+                  ),
+                ],
+              )
+            else if (daftarAnggota.isEmpty)
+              const Text(
+                'Belum ada anggota yang dapat dipilih.',
+                style: TextStyle(color: Colors.red),
+              )
+            else
+              DropdownButtonFormField<int>(
+                value: anggotaTerpilih,
+                isExpanded: true,
+                decoration: _dekorasiInput('Pilih anggota'),
+                items: daftarAnggota.map((item) {
+                  final anggota = Map<String, dynamic>.from(item);
+                  final division = anggota['division'];
+
+                  final namaDivisi = division is Map
+                      ? division['name']?.toString() ?? '-'
+                      : '-';
+
+                  return DropdownMenuItem<int>(
+                    value: int.parse(anggota['id'].toString()),
+                    child: Text(
+                      '${anggota['name']} - $namaDivisi',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  );
+                }).toList(),
+                onChanged: sedangMenyimpan
+                    ? null
+                    : (value) {
+                        setState(() {
+                          anggotaTerpilih = value;
+                        });
+                      },
+              ),
 
             _labelForm('Tanggal Prestasi'),
             _pilihanForm(
-              teks: tanggal,
+              teks: tanggal == null
+                  ? 'Pilih tanggal'
+                  : tampilanTanggal(tanggal!),
               ikon: Icons.calendar_month,
-              aksi: pilihTanggal,
+              aksi: sedangMenyimpan ? () {} : pilihTanggal,
             ),
 
             _labelForm('Keterangan'),
@@ -1877,32 +2597,26 @@ class _TambahPrestasiPageState extends State<TambahPrestasiPage> {
             SizedBox(
               width: double.infinity,
               child: FilledButton(
-                onPressed: () {
-                  if (namaController.text.trim().isEmpty ||
-                      tanggal == 'Pilih tanggal') {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Nama dan tanggal prestasi harus diisi.'),
-                      ),
-                    );
-                    return;
-                  }
-
-                  widget.saatSimpan({
-                    'nama': namaController.text,
-                    'divisi': divisi,
-                    'tanggal': tanggal,
-                    'keterangan': keteranganController.text,
-                    'ikon': Icons.emoji_events,
-                  });
-
-                  Navigator.pop(context);
-                },
+                onPressed:
+                    sedangMenyimpan ||
+                        sedangMemuatAnggota ||
+                        daftarAnggota.isEmpty
+                    ? null
+                    : simpanPrestasi,
                 style: FilledButton.styleFrom(
                   backgroundColor: warnaUtama,
                   padding: const EdgeInsets.symmetric(vertical: 14),
                 ),
-                child: const Text('Simpan Prestasi'),
+                child: sedangMenyimpan
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Text('Simpan Prestasi'),
               ),
             ),
           ],
@@ -1916,15 +2630,373 @@ class _TambahPrestasiPageState extends State<TambahPrestasiPage> {
 // HALAMAN PROFIL
 // ======================================================
 
-class ProfilPage extends StatelessWidget {
+class ProfilPage extends StatefulWidget {
   final Map<String, dynamic> user;
   final String token;
 
   const ProfilPage({super.key, required this.user, required this.token});
 
+  @override
+  State<ProfilPage> createState() => _ProfilPageState();
+}
+
+class _ProfilPageState extends State<ProfilPage> {
+  late Map<String, dynamic> dataUser;
+  bool sedangMenyimpan = false;
+
+  @override
+  void initState() {
+    super.initState();
+    dataUser = Map<String, dynamic>.from(widget.user);
+  }
+
+  Future<void> editProfil() async {
+    final namaController = TextEditingController(
+      text: dataUser['name']?.toString() ?? '',
+    );
+    final emailController = TextEditingController(
+      text: dataUser['email']?.toString() ?? '',
+    );
+    final teleponController = TextEditingController(
+      text: dataUser['phone']?.toString() ?? '',
+    );
+    final tempatLahirController = TextEditingController(
+      text: dataUser['birth_place']?.toString() ?? '',
+    );
+    final tanggalLahirController = TextEditingController(
+      text: dataUser['birth_date']?.toString().split('T').first ?? '',
+    );
+    final alamatController = TextEditingController(
+      text: dataUser['address']?.toString() ?? '',
+    );
+    final kotaController = TextEditingController(
+      text: dataUser['city']?.toString() ?? '',
+    );
+    final provinsiController = TextEditingController(
+      text: dataUser['province']?.toString() ?? '',
+    );
+
+    String? jenisKelamin = dataUser['gender']?.toString();
+    XFile? fotoProfil;
+
+    final imagePicker = ImagePicker();
+
+    await showDialog(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (contextDialog, setDialogState) {
+            return AlertDialog(
+              title: const Text('Edit Informasi Profil'),
+              content: SizedBox(
+                width: double.maxFinite,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // Foto profil
+                      Center(
+                        child: Column(
+                          children: [
+                            CircleAvatar(
+                              radius: 42,
+                              backgroundColor: warnaMuda,
+                              backgroundImage: fotoProfil != null
+                                  ? FileImage(File(fotoProfil!.path))
+                                  : null,
+                              child: fotoProfil == null
+                                  ? Icon(
+                                      Icons.person,
+                                      size: 42,
+                                      color: warnaUtama,
+                                    )
+                                  : null,
+                            ),
+                            TextButton.icon(
+                              onPressed: () async {
+                                final foto = await imagePicker.pickImage(
+                                  source: ImageSource.gallery,
+                                  imageQuality: 80,
+                                  maxWidth: 1000,
+                                );
+
+                                if (foto != null) {
+                                  setDialogState(() {
+                                    fotoProfil = foto;
+                                  });
+                                }
+                              },
+                              icon: const Icon(Icons.camera_alt_outlined),
+                              label: const Text('Pilih Foto Profil'),
+                            ),
+                          ],
+                        ),
+                      ),
+
+                      const SizedBox(height: 12),
+
+                      // Nama
+                      TextField(
+                        controller: namaController,
+                        decoration: const InputDecoration(
+                          labelText: 'Nama Lengkap',
+                          prefixIcon: Icon(Icons.person_outline),
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+
+                      // Email
+                      TextField(
+                        controller: emailController,
+                        keyboardType: TextInputType.emailAddress,
+                        decoration: const InputDecoration(
+                          labelText: 'Email',
+                          prefixIcon: Icon(Icons.email_outlined),
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+
+                      // Nomor telepon
+                      TextField(
+                        controller: teleponController,
+                        keyboardType: TextInputType.phone,
+                        decoration: const InputDecoration(
+                          labelText: 'Nomor WhatsApp',
+                          prefixIcon: Icon(Icons.phone_outlined),
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+
+                      // Tempat lahir
+                      TextField(
+                        controller: tempatLahirController,
+                        decoration: const InputDecoration(
+                          labelText: 'Tempat Lahir',
+                          prefixIcon: Icon(Icons.location_city_outlined),
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+
+                      // Tanggal lahir
+                      TextField(
+                        controller: tanggalLahirController,
+                        readOnly: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Tanggal Lahir',
+                          hintText: 'Pilih tanggal lahir',
+                          prefixIcon: Icon(Icons.calendar_today_outlined),
+                          border: OutlineInputBorder(),
+                        ),
+                        onTap: () async {
+                          final tanggal = await showDatePicker(
+                            context: contextDialog,
+                            initialDate:
+                                DateTime.tryParse(
+                                  tanggalLahirController.text,
+                                ) ??
+                                DateTime(2000),
+                            firstDate: DateTime(1940),
+                            lastDate: DateTime.now(),
+                          );
+
+                          if (tanggal != null) {
+                            setDialogState(() {
+                              tanggalLahirController.text =
+                                  '${tanggal.year.toString().padLeft(4, '0')}-'
+                                  '${tanggal.month.toString().padLeft(2, '0')}-'
+                                  '${tanggal.day.toString().padLeft(2, '0')}';
+                            });
+                          }
+                        },
+                      ),
+                      const SizedBox(height: 14),
+
+                      // Jenis kelamin
+                      DropdownButtonFormField<String>(
+                        value: jenisKelamin,
+                        decoration: const InputDecoration(
+                          labelText: 'Jenis Kelamin',
+                          prefixIcon: Icon(Icons.people_outline),
+                          border: OutlineInputBorder(),
+                        ),
+                        items: const [
+                          DropdownMenuItem(
+                            value: 'Laki-laki',
+                            child: Text('Laki-laki'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'Perempuan',
+                            child: Text('Perempuan'),
+                          ),
+                        ],
+                        onChanged: (value) {
+                          setDialogState(() {
+                            jenisKelamin = value;
+                          });
+                        },
+                      ),
+                      const SizedBox(height: 14),
+
+                      // Alamat
+                      TextField(
+                        controller: alamatController,
+                        maxLines: 3,
+                        decoration: const InputDecoration(
+                          labelText: 'Alamat Lengkap',
+                          prefixIcon: Icon(Icons.home_outlined),
+                          border: OutlineInputBorder(),
+                          alignLabelWithHint: true,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+
+                      // Kota / Kabupaten
+                      TextField(
+                        controller: kotaController,
+                        decoration: const InputDecoration(
+                          labelText: 'Kota / Kabupaten',
+                          prefixIcon: Icon(Icons.location_city),
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+
+                      // Provinsi
+                      TextField(
+                        controller: provinsiController,
+                        decoration: const InputDecoration(
+                          labelText: 'Provinsi',
+                          prefixIcon: Icon(Icons.map_outlined),
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: sedangMenyimpan
+                      ? null
+                      : () => Navigator.pop(dialogContext),
+                  child: const Text('Batal'),
+                ),
+                ElevatedButton(
+                  onPressed: sedangMenyimpan
+                      ? null
+                      : () async {
+                          final nama = namaController.text.trim();
+                          final email = emailController.text.trim();
+
+                          if (nama.isEmpty || email.isEmpty) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Nama dan email wajib diisi.'),
+                              ),
+                            );
+                            return;
+                          }
+
+                          if (!email.contains('@') || !email.contains('.')) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Format email tidak valid.'),
+                              ),
+                            );
+                            return;
+                          }
+
+                          setState(() {
+                            sedangMenyimpan = true;
+                          });
+
+                          try {
+                            final hasil = await ApiService.updateProfile(
+                              token: widget.token,
+                              name: nama,
+                              email: email,
+                              phone: teleponController.text.trim(),
+                              birthPlace: tempatLahirController.text.trim(),
+                              birthDate: tanggalLahirController.text.trim(),
+                              gender: jenisKelamin,
+                              address: alamatController.text.trim(),
+                              city: kotaController.text.trim(),
+                              province: provinsiController.text.trim(),
+                              profilePhoto: fotoProfil,
+                            );
+
+                            if (!mounted) return;
+
+                            setState(() {
+                              dataUser = Map<String, dynamic>.from(hasil);
+                            });
+
+                            Navigator.pop(dialogContext);
+
+                            ScaffoldMessenger.of(this.context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Profil berhasil diperbarui.'),
+                                backgroundColor: Colors.green,
+                              ),
+                            );
+                          } catch (e) {
+                            if (!mounted) return;
+
+                            ScaffoldMessenger.of(this.context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  e.toString().replaceFirst('Exception: ', ''),
+                                ),
+                                backgroundColor: Colors.red,
+                              ),
+                            );
+                          } finally {
+                            if (mounted) {
+                              setState(() {
+                                sedangMenyimpan = false;
+                              });
+                            }
+                          }
+                        },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: warnaUtama,
+                    foregroundColor: Colors.white,
+                  ),
+                  child: sedangMenyimpan
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Text('Simpan'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    namaController.dispose();
+    emailController.dispose();
+    teleponController.dispose();
+    tempatLahirController.dispose();
+    tanggalLahirController.dispose();
+    alamatController.dispose();
+    kotaController.dispose();
+    provinsiController.dispose();
+  }
+
   Future<void> prosesLogout(BuildContext context) async {
     try {
-      await ApiService.logout(token);
+      await ApiService.logout(widget.token);
     } catch (e) {
       // Sesi lokal tetap dihapus jika server tidak dapat dihubungi.
     }
@@ -1943,12 +3015,22 @@ class ProfilPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final nama = user['name']?.toString() ?? 'Nama belum tersedia';
-    final email = user['email']?.toString() ?? '-';
-    final divisi = user['division'] is Map
-        ? user['division']['name']?.toString() ?? 'Belum diatur'
+    final nama = dataUser['name']?.toString() ?? 'Nama belum tersedia';
+    final email = dataUser['email']?.toString() ?? '-';
+    final telepon = dataUser['phone']?.toString() ?? '';
+    final tempatLahir = dataUser['birth_place']?.toString() ?? '';
+    final tanggalLahir =
+        dataUser['birth_date']?.toString().split('T').first ?? '';
+    final jenisKelamin = dataUser['gender']?.toString() ?? '';
+    final alamat = dataUser['address']?.toString() ?? '';
+    final kota = dataUser['city']?.toString() ?? '';
+    final provinsi = dataUser['province']?.toString() ?? '';
+
+    final divisi = dataUser['division'] is Map
+        ? dataUser['division']['name']?.toString() ?? 'Belum diatur'
         : 'Belum diatur';
-    final role = user['role']?.toString() ?? 'anggota';
+
+    final role = dataUser['role']?.toString() ?? 'anggota';
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8F7FC),
@@ -1961,7 +3043,19 @@ class ProfilPage extends StatelessWidget {
             CircleAvatar(
               radius: 45,
               backgroundColor: warnaMuda,
-              child: Icon(Icons.person, size: 48, color: warnaUtama),
+              backgroundImage:
+                  dataUser['profile_photo_url'] != null &&
+                      dataUser['profile_photo_url'].toString().isNotEmpty
+                  ? NetworkImage(
+                      '${ApiService.baseUrl.replaceFirst('/api', '')}'
+                      '${dataUser['profile_photo_url']}',
+                    )
+                  : null,
+              child:
+                  dataUser['profile_photo_url'] == null ||
+                      dataUser['profile_photo_url'].toString().isEmpty
+                  ? Icon(Icons.person, size: 48, color: warnaUtama)
+                  : null,
             ),
             const SizedBox(height: 14),
             Text(
@@ -1974,7 +3068,28 @@ class ProfilPage extends StatelessWidget {
               divisi,
               style: const TextStyle(color: Colors.grey, fontSize: 12),
             ),
-            const SizedBox(height: 28),
+            const SizedBox(height: 20),
+
+            // Tombol Edit Profil
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                onPressed: editProfil,
+                icon: const Icon(Icons.edit_outlined),
+                label: const Text('Edit Profil'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: warnaUtama,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 13),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 25),
+
             Container(
               width: double.infinity,
               padding: const EdgeInsets.all(18),
@@ -1984,30 +3099,84 @@ class ProfilPage extends StatelessWidget {
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
+
                 children: [
                   const Text(
                     'Informasi Pengguna',
                     style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 20),
+
                   _itemProfil(
                     ikon: Icons.person_outline,
                     label: 'Nama Lengkap',
                     nilai: nama,
                   ),
                   const Divider(height: 25),
+
                   _itemProfil(
                     ikon: Icons.email_outlined,
                     label: 'Email',
                     nilai: email,
                   ),
                   const Divider(height: 25),
+
+                  _itemProfil(
+                    ikon: Icons.phone_outlined,
+                    label: 'Nomor WhatsApp',
+                    nilai: telepon.isEmpty ? 'Belum diisi' : telepon,
+                  ),
+                  const Divider(height: 25),
+
+                  _itemProfil(
+                    ikon: Icons.location_city_outlined,
+                    label: 'Tempat Lahir',
+                    nilai: tempatLahir.isEmpty ? 'Belum diisi' : tempatLahir,
+                  ),
+                  const Divider(height: 25),
+
+                  _itemProfil(
+                    ikon: Icons.calendar_today_outlined,
+                    label: 'Tanggal Lahir',
+                    nilai: tanggalLahir.isEmpty ? 'Belum diisi' : tanggalLahir,
+                  ),
+                  const Divider(height: 25),
+
+                  _itemProfil(
+                    ikon: Icons.people_outline,
+                    label: 'Jenis Kelamin',
+                    nilai: jenisKelamin.isEmpty ? 'Belum diisi' : jenisKelamin,
+                  ),
+                  const Divider(height: 25),
+
+                  _itemProfil(
+                    ikon: Icons.home_outlined,
+                    label: 'Alamat Lengkap',
+                    nilai: alamat.isEmpty ? 'Belum diisi' : alamat,
+                  ),
+                  const Divider(height: 25),
+
+                  _itemProfil(
+                    ikon: Icons.location_city,
+                    label: 'Kota / Kabupaten',
+                    nilai: kota.isEmpty ? 'Belum diisi' : kota,
+                  ),
+                  const Divider(height: 25),
+
+                  _itemProfil(
+                    ikon: Icons.map_outlined,
+                    label: 'Provinsi',
+                    nilai: provinsi.isEmpty ? 'Belum diisi' : provinsi,
+                  ),
+                  const Divider(height: 25),
+
                   _itemProfil(
                     ikon: Icons.groups_outlined,
                     label: 'Divisi',
                     nilai: divisi,
                   ),
                   const Divider(height: 25),
+
                   _itemProfil(
                     ikon: Icons.admin_panel_settings_outlined,
                     label: 'Peran',
@@ -2703,4 +3872,291 @@ Widget _labelRegister(String judul) {
       style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
     ),
   );
+}
+
+class DetailPrestasiPage extends StatefulWidget {
+  final String token;
+  final int achievementId;
+
+  const DetailPrestasiPage({
+    super.key,
+    required this.token,
+    required this.achievementId,
+  });
+
+  @override
+  State<DetailPrestasiPage> createState() => _DetailPrestasiPageState();
+}
+
+class _DetailPrestasiPageState extends State<DetailPrestasiPage> {
+  Map<String, dynamic>? prestasi;
+  bool sedangMemuat = true;
+  String? pesanError;
+
+  @override
+  void initState() {
+    super.initState();
+    muatDetailPrestasi();
+  }
+
+  Future<void> muatDetailPrestasi() async {
+    try {
+      final hasil = await ApiService.getAchievement(
+        widget.token,
+        widget.achievementId,
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        prestasi = hasil;
+        sedangMemuat = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        pesanError = e.toString();
+        sedangMemuat = false;
+      });
+    }
+  }
+
+  String formatTanggal(dynamic tanggal) {
+    if (tanggal == null) return '-';
+
+    try {
+      final date = DateTime.parse(tanggal.toString());
+
+      const bulan = [
+        'Januari',
+        'Februari',
+        'Maret',
+        'April',
+        'Mei',
+        'Juni',
+        'Juli',
+        'Agustus',
+        'September',
+        'Oktober',
+        'November',
+        'Desember',
+      ];
+
+      return '${date.day} ${bulan[date.month - 1]} ${date.year}';
+    } catch (_) {
+      return tanggal.toString();
+    }
+  }
+
+  Widget informasiDetail(String label, String nilai, IconData ikon) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 17),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(9),
+            decoration: BoxDecoration(
+              color: warnaMuda,
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: Icon(ikon, color: warnaUtama, size: 20),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: const TextStyle(fontSize: 11, color: Colors.grey),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  nilai.isEmpty ? '-' : nilai,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFFF8F7FC),
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        title: const Text(
+          'Detail Prestasi',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+        ),
+      ),
+      body: sedangMemuat
+          ? const Center(child: CircularProgressIndicator())
+          : pesanError != null
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.error_outline,
+                      color: Colors.red,
+                      size: 45,
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Gagal memuat detail prestasi',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      pesanError!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    const SizedBox(height: 15),
+                    FilledButton(
+                      onPressed: () {
+                        setState(() {
+                          sedangMemuat = true;
+                          pesanError = null;
+                        });
+                        muatDetailPrestasi();
+                      },
+                      child: const Text('Coba Lagi'),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : prestasi == null
+          ? const Center(child: Text('Data prestasi tidak ditemukan.'))
+          : _buildKonten(),
+    );
+  }
+
+  Widget _buildKonten() {
+    final data = prestasi!;
+    final pemilik = data['user'];
+    final divisi = data['division'];
+
+    final namaPemilik = pemilik is Map
+        ? (pemilik['name'] ?? '-').toString()
+        : '-';
+
+    final namaDivisi = divisi is Map ? (divisi['name'] ?? '-').toString() : '-';
+
+    final status = (data['status'] ?? '-').toString();
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(vertical: 30),
+            decoration: BoxDecoration(
+              color: warnaMuda,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Column(
+              children: [
+                Icon(Icons.emoji_events, color: warnaUtama, size: 65),
+                const SizedBox(height: 12),
+                const Text(
+                  'DOKUMENTASI PRESTASI',
+                  style: TextStyle(
+                    fontSize: 11,
+                    letterSpacing: 1,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.grey,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
+
+          Card(
+            color: Colors.white,
+            elevation: 1,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Informasi Prestasi',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 20),
+
+                  informasiDetail(
+                    'Nama Prestasi',
+                    (data['title'] ?? '-').toString(),
+                    Icons.emoji_events_outlined,
+                  ),
+
+                  informasiDetail(
+                    'Nama Anggota',
+                    namaPemilik,
+                    Icons.person_outline,
+                  ),
+
+                  informasiDetail('Divisi', namaDivisi, Icons.groups_outlined),
+
+                  informasiDetail(
+                    'Tanggal Prestasi',
+                    formatTanggal(data['achievement_date']),
+                    Icons.calendar_month_outlined,
+                  ),
+
+                  informasiDetail(
+                    'Keterangan',
+                    (data['description'] ?? '-').toString(),
+                    Icons.description_outlined,
+                  ),
+
+                  informasiDetail(
+                    'Status',
+                    status.toUpperCase(),
+                    Icons.verified_outlined,
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 20),
+
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: () => Navigator.pop(context),
+              icon: const Icon(Icons.arrow_back),
+              label: const Text('Kembali ke Daftar Prestasi'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: warnaUtama,
+                padding: const EdgeInsets.symmetric(vertical: 13),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

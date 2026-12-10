@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
 
 class ApiService {
   static const String baseUrl = 'http://10.0.2.2:8000/api';
@@ -82,7 +83,7 @@ class ApiService {
     throw Exception(data['message'] ?? 'Login gagal');
   }
 
-  // Mengambil profil
+  // Mengambil profil pengguna
   static Future<Map<String, dynamic>> getProfile(String token) async {
     final response = await http.get(
       Uri.parse('$baseUrl/profile'),
@@ -92,10 +93,84 @@ class ApiService {
     final data = jsonDecode(response.body);
 
     if (response.statusCode == 200) {
-      return data['user'];
+      final user = Map<String, dynamic>.from(data['user']);
+      user['profile_photo_url'] = data['profile_photo_url'];
+      return user;
     }
 
     throw Exception(data['message'] ?? 'Gagal mengambil profil');
+  }
+
+  // Memperbarui profil pengguna beserta foto
+  static Future<Map<String, dynamic>> updateProfile({
+    required String token,
+    required String name,
+    required String email,
+    String? phone,
+    String? birthPlace,
+    String? birthDate,
+    String? gender,
+    String? address,
+    String? city,
+    String? province,
+    XFile? profilePhoto,
+  }) async {
+    final request = http.MultipartRequest(
+      'POST',
+      Uri.parse('$baseUrl/profile'),
+    );
+
+    request.headers.addAll({
+      'Accept': 'application/json',
+      'Authorization': 'Bearer $token',
+    });
+
+    // Method spoofing agar Laravel memprosesnya sebagai PUT
+    request.fields['_method'] = 'PUT';
+
+    request.fields.addAll({
+      'name': name,
+      'email': email,
+      'phone': phone ?? '',
+      'birth_place': birthPlace ?? '',
+      'birth_date': birthDate ?? '',
+      'gender': gender ?? '',
+      'address': address ?? '',
+      'city': city ?? '',
+      'province': province ?? '',
+    });
+
+    // Menambahkan foto jika pengguna memilih foto
+    if (profilePhoto != null) {
+      request.files.add(
+        http.MultipartFile.fromBytes(
+          'profile_photo',
+          await profilePhoto.readAsBytes(),
+          filename: profilePhoto.name,
+        ),
+      );
+    }
+
+    final streamedResponse = await request.send();
+    final response = await http.Response.fromStream(streamedResponse);
+    final data = jsonDecode(response.body);
+
+    if (response.statusCode == 200) {
+      final user = Map<String, dynamic>.from(data['user']);
+      user['profile_photo_url'] = data['profile_photo_url'];
+      return user;
+    }
+
+    if (data['errors'] is Map) {
+      final errors = data['errors'] as Map;
+      final pesan = errors.values
+          .expand((item) => item is List ? item : [item])
+          .join('\n');
+
+      throw Exception(pesan);
+    }
+
+    throw Exception(data['message'] ?? 'Gagal memperbarui profil');
   }
 
   // Logout
@@ -260,6 +335,22 @@ class ApiService {
     throw Exception(data['message'] ?? 'Gagal mengambil daftar prestasi');
   }
 
+  // Mengambil daftar anggota untuk pemilik prestasi
+  static Future<List<dynamic>> getAchievementMembers(String token) async {
+    final response = await http.get(
+      Uri.parse('$baseUrl/achievement-members'),
+      headers: _authHeaders(token),
+    );
+
+    final data = jsonDecode(response.body);
+
+    if (response.statusCode == 200) {
+      return data['members'];
+    }
+
+    throw Exception(data['message'] ?? 'Gagal mengambil daftar anggota');
+  }
+
   // Mengambil detail prestasi
   static Future<Map<String, dynamic>> getAchievement(
     String token,
@@ -280,8 +371,10 @@ class ApiService {
   }
 
   // Mengajukan prestasi oleh Anggota
+  // Menambahkan prestasi untuk anggota oleh Admin atau Pengurus
   static Future<Map<String, dynamic>> createAchievement({
     required String token,
+    required int userId,
     required String title,
     String? description,
     required String achievementDate,
@@ -291,6 +384,7 @@ class ApiService {
       Uri.parse('$baseUrl/achievements'),
       headers: _authHeaders(token),
       body: jsonEncode({
+        'user_id': userId,
         'title': title,
         'description': description,
         'achievement_date': achievementDate,
@@ -304,7 +398,7 @@ class ApiService {
       return data['achievement'];
     }
 
-    throw Exception(data['message'] ?? 'Gagal mengajukan prestasi');
+    throw Exception(data['message'] ?? 'Gagal menambahkan prestasi');
   }
 
   // Mengedit prestasi oleh Admin atau Pengurus
